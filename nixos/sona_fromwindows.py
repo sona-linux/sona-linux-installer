@@ -1033,26 +1033,38 @@ def prepare_replace(a, dev, win):
     return rootp
 
 
+def loader_files():
+    """{where on the EFI partition: file} of the installer's boot loader: one
+    file, or on the Secure Boot disc what Ubuntu signed, with the menu for it.
+    Those are read from SONAWIN, where the Windows program put them: the menu
+    names this very system, so this system can't have it in itself."""
+    if not opts.signed:
+        return {f"{LOADER_DIR}/BOOTX64.EFI": opts.loader} if os.path.exists(opts.loader) else {}
+    boot = json.load(open(os.path.join(ISO, "sona-wininst/boot.json")))
+    files = {f["to"]: os.path.join(ISO, f["from"].lstrip("/")) for f in boot["esp_files"]}
+    for to in files:
+        if to != GRUB_WAY and os.path.dirname(to) != LOADER_DIR:
+            raise Bad(f"boot.json wants a start file in {to}")
+    return files
+
+
 def put_loader(esp):
-    """The installer's boot loader, as the Windows program put it there: one
-    file, or on the Secure Boot disc a folder with all of them."""
-    if os.path.isdir(opts.loader):
-        for folder, _, names in os.walk(opts.loader):
-            to = os.path.join(esp, os.path.relpath(folder, opts.loader))
-            for name in names:
-                run(["mkdir", "-p", to])
-                run(["cp", "--no-preserve=mode", os.path.join(folder, name), to])
-    else:
-        run(["mkdir", "-p", f"{esp}/{LOADER_DIR}"])
-        run(["cp", "--no-preserve=mode", opts.loader, f"{esp}/{LOADER_DIR}/BOOTX64.EFI"])
+    """The installer's boot loader, as the Windows program put it there."""
+    for to, file in loader_files().items():
+        run(["mkdir", "-p", os.path.dirname(f"{esp}/{to}")])
+        run(["cp", "--no-preserve=mode", file, f"{esp}/{to}"])
 
 
 def way_to_installer(esp):
     """After a failure on the Secure Boot disc: GRUB finds the installer's menu
     again, and not that of a Sona that didn't get installed."""
-    if os.path.isdir(opts.loader) and os.path.isdir(f"{esp}/{LOADER_DIR}"):
+    if opts.signed and os.path.isdir(f"{esp}/{LOADER_DIR}"):
+        try:
+            way = loader_files()[GRUB_WAY]
+        except (OSError, ValueError, KeyError, Bad):
+            return      # (what failed before is what the person has to hear)
         run(["mkdir", "-p", os.path.dirname(f"{esp}/{GRUB_WAY}")], check=False)
-        run(["cp", "--no-preserve=mode", f"{opts.loader}/{GRUB_WAY}", f"{esp}/{GRUB_WAY}"], check=False)
+        run(["cp", "--no-preserve=mode", way, f"{esp}/{GRUB_WAY}"], check=False)
 
 
 def keep_a_way_back(a, dev, espp):
@@ -1060,7 +1072,7 @@ def keep_a_way_back(a, dev, espp):
     gone. Until Sona is installed, the new EFI partition gets the same boot
     loader and a startup entry, so that a restart before the end starts
     this again."""
-    if not os.path.exists(opts.loader):
+    if not loader_files():
         return
     put_loader("/mnt/boot")
     for number in our_entries(a):
@@ -1148,6 +1160,8 @@ def main():
     p.add_argument("--user", default="nixos")
     p.add_argument("--install-files", default="/run/current-system/sw/share/sona-install")
     p.add_argument("--loader", default="")
+    p.add_argument("--signed", action="store_true",
+                   help="the disc starts with Ubuntu's signed files (boot.json on SONAWIN names them)")
     p.add_argument("--hardware", default="")
     p.add_argument("--offline", action="store_true",
                    help="the disc has all of Sona, so nobody is asked for the internet")

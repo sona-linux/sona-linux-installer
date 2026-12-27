@@ -24,7 +24,7 @@ sfw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sfw)
 
 # The command line, as it is on the regular disc.
-sfw.opts = types.SimpleNamespace(offline=False, loader="", install_files="", hardware="", user="nixos")
+sfw.opts = types.SimpleNamespace(offline=False, signed=False, loader="", install_files="", hardware="", user="nixos")
 
 passed = failed = 0
 
@@ -128,14 +128,19 @@ check("the full disc goes on, and nobody is asked for the internet", "CONNECT" n
 # The way back in after Windows is erased: one file, or all that Ubuntu signed.
 with tempfile.TemporaryDirectory() as d:
     sfw.LOG = os.path.join(d, "log")
-    signed, esp = os.path.join(d, "signed"), os.path.join(d, "esp")
-    for name in (sfw.LOADER_DIR + "/BOOTX64.EFI", sfw.LOADER_DIR + "/grubx64.efi", sfw.GRUB_WAY):
-        sfw.write_file(os.path.join(signed, name), name, 0o444)
-    sfw.opts.loader = os.path.join(signed, sfw.LOADER_DIR, "BOOTX64.EFI")
+    iso, esp, real_iso = os.path.join(d, "iso"), os.path.join(d, "esp"), sfw.ISO
+    sfw.ISO = iso
+    where = {"shimx64.efi": sfw.LOADER_DIR + "/BOOTX64.EFI", "grubx64.efi": sfw.LOADER_DIR + "/grubx64.efi",
+             "grub-way.cfg": sfw.GRUB_WAY}
+    for name, to in where.items():
+        sfw.write_file(os.path.join(iso, "sona-wininst", name), to, 0o444)
+    sfw.write_file(os.path.join(iso, "sona-wininst/boot.json"), json.dumps(
+        {"esp_files": [{"from": "/sona-wininst/" + name, "to": to} for name, to in where.items()]}))
+    sfw.opts.loader = os.path.join(iso, "sona-wininst/shimx64.efi")
     sfw.put_loader(esp)
     check("the regular disc's boot loader is one file", os.path.exists(f"{esp}/{sfw.LOADER_DIR}/BOOTX64.EFI")
           and not os.path.exists(f"{esp}/{sfw.GRUB_WAY}"))
-    sfw.opts.loader = signed
+    sfw.opts.signed = True
     sfw.put_loader(esp)
     sfw.put_loader(esp)     # (a second time, after a failure)
     check("the Secure Boot disc's are all there", all(
@@ -145,7 +150,9 @@ with tempfile.TemporaryDirectory() as d:
     check("after a failure, GRUB finds the installer again", open(f"{esp}/{sfw.GRUB_WAY}").read() == sfw.GRUB_WAY)
     sfw.way_to_installer(os.path.join(d, "nothing"))
     check("and nothing is written where no start partition is", not os.path.exists(os.path.join(d, "nothing")))
-    sfw.opts.loader = ""
+    sfw.write_file(os.path.join(iso, "sona-wininst/boot.json"), '{"esp_files": [{"from": "/x", "to": "EFI/Microsoft/x"}]}')
+    check("no start file goes anywhere else", raises(lambda: sfw.put_loader(esp)))
+    sfw.opts.signed, sfw.opts.loader, sfw.ISO = False, "", real_iso
 
 # Disk plans, on a 256 GB disk of 512-byte sectors laid out as Windows
 # and the Windows program leave it.

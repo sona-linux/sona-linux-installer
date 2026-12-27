@@ -44,6 +44,12 @@ namespace Sona.Installer
         public const string Label = "SONAWIN";
         /// <summary>Copied as they are.</summary>
         public static readonly string[] WholeFiles = { "/sona-wininst/bzImage", "/sona-wininst/initrd", BootJson };
+        /// <summary>
+        /// The same for this disc. What Ubuntu signed goes onto SONAWIN too:
+        /// when Windows is replaced, its EFI partition goes, and Sona's
+        /// installer puts these files on the new one (sona_fromwindows.py).
+        /// </summary>
+        public IEnumerable<string> Whole => Signed ? WholeFiles.Concat(EspFiles.Select(f => f.Key)) : WholeFiles;
         public const string Loader = "/sona-wininst/systemd-bootx64.efi";
         /// <summary>The program's own folder on the EFI partition, and what the firmware starts in it.</summary>
         public const string EspFolder = "EFI/sona-installer/", EspLoader = EspFolder + "BOOTX64.EFI";
@@ -98,7 +104,7 @@ namespace Sona.Installer
                 var e = iso.Find(f) ?? throw new InvalidOperationException($"The Sona install disc has no {f}.");
                 if (e.Size > Fat32MaxFile)
                     throw new InvalidOperationException($"{f} is too big for a FAT32 partition.");
-                if (WholeFiles.Contains(f)) image.Bytes += e.Size;
+                if (image.Whole.Contains(f)) image.Bytes += e.Size;
             }
             var store = iso.Find(Store) ?? throw new InvalidOperationException($"The Sona install disc has no {Store}.");
             image.StoreBytes = store.Size;
@@ -131,7 +137,7 @@ namespace Sona.Installer
             {
                 var store = iso.Find(Store);
                 var pieces = new List<Tuple<string, IsoReader.Entry, long, long>>();
-                foreach (string f in WholeFiles)
+                foreach (string f in Whole)
                 {
                     var e = iso.Find(f);
                     pieces.Add(Tuple.Create(f, e, 0L, e.Size));

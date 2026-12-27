@@ -118,10 +118,9 @@ let
     "grub.cfg" = "${grubMenu}";
     "grub-way.cfg" = "${grubWay}";
   } // lib.genAttrs [ "shimx64.efi" "grubx64.efi" "mmx64.efi" ] (name: "${cfg.signedLoader}/${name}");
-  # The same files as they lie on the EFI partition, for sona_fromwindows.py.
-  signedEsp = pkgs.runCommand "sona-from-windows-esp" { } (lib.concatStrings (lib.mapAttrsToList (name: to: ''
-    install -Dm644 ${signedFiles.${name}} $out/${to}
-  '') espFiles));
+  # (The started system must not refer to these: the menu has its path in it,
+  # and Nix would go round and round. sona_fromwindows.py finds them on
+  # SONAWIN.)
 
   boot = pkgs.writeText "boot.json" (builtins.toJSON ({
     # 2: the big disc, with the store in parts (format 1 was the network
@@ -341,8 +340,8 @@ in
             "${programs}/share/sona-from-windows/sona_fromwindows.py"
             "--user" cfg.liveUser
             "--install-files" cfg.installFiles
-            "--loader" (if signed then signedEsp else systemdBoot)
-          ] ++ lib.optional cfg.offline "--offline"
+          ] ++ (if signed then [ "--signed" ] else [ "--loader" systemdBoot ])
+            ++ lib.optional cfg.offline "--offline"
             ++ lib.optionals (cfg.hardwareScript != null) [
             "--hardware" "${cfg.hardwareScript}"
           ]);
