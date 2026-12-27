@@ -88,7 +88,9 @@ namespace Sona.Installer
                 answer.Found = await GetText(image.SumUrl, 15).ConfigureAwait(false) != null;
                 if (answer.Found == false) return answer;
                 using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
-                using (var reply = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, image.Url), cts.Token).ConfigureAwait(false))
+                using (var reply = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, image.Url),
+                    HttpCompletionOption.ResponseHeadersRead, cts.Token)   // (else .NET refuses anything over 2 GB)
+                    .ConfigureAwait(false))
                 {
                     if (reply.StatusCode == HttpStatusCode.NotFound) answer.Found = false;
                     else if (reply.IsSuccessStatusCode) answer.Bytes = reply.Content.Headers.ContentLength ?? -1;
