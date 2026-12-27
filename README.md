@@ -21,7 +21,7 @@ It is made for blind people first:
   stick: the Sona desktop with the Linda screen reader talking. It says
   what it is going to do, and gives 30 seconds to press Escape and stop
   before it changes anything. Then it installs by itself, over the
-  internet.
+  internet or, with the full image, without it.
 
 ## What it does, step by step
 
