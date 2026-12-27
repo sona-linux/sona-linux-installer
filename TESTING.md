@@ -6,6 +6,56 @@ Nothing ran on a real Windows computer, and nothing touched a real disk.
 The test tools are kept outside this repository, in the Sona maintainer's
 notes (`windows-installer-test`, with `PROGRESS-big-disc.txt`).
 
+## December 26 and 27, 2026: three images to pick from
+
+The program now asks which image of Sona to install: the regular one, the
+full one (no internet while installing) or the Secure Boot one. The tests
+ran against discs built from Sona's branch
+`windows-installer-pick-a-disc`; the test with a pretend Windows is in
+Sona's repository, `secure-boot/test-from-windows.py`.
+
+### Checked on Linux
+
+- `nix flake check`: 63 checks of the disc's side and 73 tests of the
+  program pass.
+- With a disk as the program leaves it, and no Windows: the Secure Boot
+  disc starts with Secure Boot on, on a PC as sold in 2014, and installs
+  next to Windows and in its place; the new Sona starts twice, with Linda.
+  The regular disc starts and says what it will do.
+
+### In a real Windows 11 (hidden, QEMU, from Microsoft's own ISO)
+
+- `--check` is right with Secure Boot off and on, and reads the sizes of
+  the images from the server.
+- **Secure Boot image, Secure Boot on**: installed next to Windows. The new
+  Sona starts with Secure Boot on, and Linda runs.
+- **Full image, the PC has no network once Windows is left**: installed next
+  to Windows, the new Sona starts, Linda runs, "Restart into Windows" goes
+  to Windows, and Windows starts. With 8 GB of memory, and with 4 GB.
+  Found and fixed: with 4 GB it first ran out of memory, because the
+  installer switched off all swap ("swapoff -a"), and the disc's own swap in
+  compressed memory with it. Everything was put back for Windows then, as it
+  should be. The two smaller discs were installed before this fix, and only
+  started and listened to after it.
+- **The page "Which image of Sona?"**, with keys only: the regular image is
+  marked with Secure Boot off, the Secure Boot image with it on, and one
+  that is not on the server is said to be missing.
+- **What a screen reader is told there** (names through UI Automation, kind
+  and state through MSAA): three radio buttons with their full names, the
+  suggested one checked, each with an access key; the focus starts on the
+  page's text. No screen reader was run.
+
+### Not tested
+
+- A real computer. Whether the Secure Boot image starts depends on the
+  firmware, and only real ones can show that.
+- A Windows whose updates have raised the list of start files that Secure
+  Boot refuses (SBAT). The program reads that list and compares; only made
+  up lists were tried.
+- NVDA, Narrator and JAWS reading the new page.
+- The download from sonalinux.com of the full and the Secure Boot image:
+  they came from a local server.
+
 ## December 8, 2026: the big install disc
 
 The program now installs from Sona's big install disc (about 8 GB) instead

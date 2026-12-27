@@ -26,7 +26,7 @@ namespace Sona.Installer
     /// Next to Windows:
     ///   before  [EFI][MSR][ C: Windows                      ][Recovery]
     ///   after   [EFI][MSR][ C: Windows    ][ Sona ][SONAWIN][Recovery]
-    /// SONAWIN (Sona's install disc, about 5 GB) sits straight after Sona's
+    /// SONAWIN (Sona's install disc, 5 to 11 GB) sits straight after Sona's
     /// space, so that once Sona is installed it can grow into it.
     ///
     /// Replacing Windows:
@@ -39,14 +39,16 @@ namespace Sona.Installer
         public const long GiB = 1024L * MiB;
         public const long GB = 1000L * 1000 * 1000;
         /// <summary>
-        /// The size of SONAWIN: the install disc's files (about 5 GB)
-        /// and room to spare. A disc that needs more gets more (BytesFor).
+        /// The size of SONAWIN for the smaller discs: their files (about 5
+        /// GB) and room to spare. The full disc's is in SonaImage, and a disc
+        /// that needs more gets more (BytesFor).
         /// </summary>
         public const long InstallerBytes = 6 * GiB;
         /// <summary>
         /// The downloaded disc sits on drive C until it is copied onto
         /// SONAWIN (and is deleted then), so drive C must keep room for it
-        /// while it shrinks.
+        /// while it shrinks. This much for the smaller discs; SonaImage
+        /// has it for each (Reserve).
         /// </summary>
         public const long ImageReserve = 6 * GB;
 
@@ -90,15 +92,16 @@ namespace Sona.Installer
 
         /// <summary>How big Sona's space can be, in bytes, next to Windows.</summary>
         public static long MaxSonaBytes(PartitionInfo c, long cSizeMin, IEnumerable<PartitionInfo> partitions, long diskSize,
-            long installerBytes = InstallerBytes)
+            long installerBytes = InstallerBytes, long imageReserve = ImageReserve)
         {
-            long shrinkable = Math.Max(0, AlignDown(c.Size - (cSizeMin + WindowsReserve + ImageReserve)));
+            long shrinkable = Math.Max(0, AlignDown(c.Size - (cSizeMin + WindowsReserve + imageReserve)));
             long room = shrinkable + FreeAfter(c, partitions, diskSize) - installerBytes - MiB;
             return Math.Max(0, AlignDown(room));
         }
 
         public static DiskPlan Make(InstallMode mode, PartitionInfo c, long cSizeMin,
-            IList<PartitionInfo> partitions, long diskSize, long sonaBytes, long installerBytes = InstallerBytes)
+            IList<PartitionInfo> partitions, long diskSize, long sonaBytes, long installerBytes = InstallerBytes,
+            long imageReserve = ImageReserve)
         {
             var plan = new DiskPlan { Mode = mode, OriginalCSize = c.Size, NewCSize = c.Size, InstallerSize = installerBytes };
             if (mode == InstallMode.Replace) sonaBytes = 0;
@@ -109,11 +112,11 @@ namespace Sona.Installer
             if (shrinkBy > 0)
             {
                 long newSize = AlignDown(c.Size - shrinkBy);
-                if (newSize < cSizeMin + ImageReserve + (mode == InstallMode.Replace ? 0 : WindowsReserve))
+                if (newSize < cSizeMin + imageReserve + (mode == InstallMode.Replace ? 0 : WindowsReserve))
                 {
                     plan.Problem = mode == InstallMode.Replace
                         ? $"Windows cannot make {installerBytes / GiB} GB of room on its drive for Sona's install disc, and keep room for the download. Free some space on drive C and try again."
-                        : $"Windows can only make room for {MaxSonaBytes(c, cSizeMin, partitions, diskSize, installerBytes) / GB} GB. Choose a smaller size, or free some space on drive C.";
+                        : $"Windows can only make room for {MaxSonaBytes(c, cSizeMin, partitions, diskSize, installerBytes, imageReserve) / GB} GB. Choose a smaller size, or free some space on drive C.";
                     return plan;
                 }
                 plan.Shrink = true;

@@ -17,7 +17,9 @@ namespace Sona.Installer
         public string UserName = "", FullName = "", Password = "", HostName = "";
         public bool CarryWifi;
         public string WifiSsid = "", WifiPassword = "";
-        /// <summary>The installer image: downloaded here, or a file the person (or a test) gave.</summary>
+        /// <summary>Which of Sona's images.</summary>
+        public SonaImage Image = SonaImage.Regular;
+        /// <summary>The image's file: downloaded here, or one the person (or a test) gave.</summary>
         public string IsoPath = "";
         public string IsoSha256 = "";
     }
@@ -51,9 +53,16 @@ namespace Sona.Installer
                 throw new InvalidOperationException("Sona's installer partition from an earlier run is still on this disk. Restart into it, or remove it first.");
             var image = CheckImage(c.IsoPath);
             var plan = DiskPlan.Make(c.Mode, pc.C, Math.Max(0, pc.CSizeMin), pc.Partitions, pc.DiskSize, c.SonaGB * DiskPlan.GB,
-                DiskPlan.BytesFor(image.Bytes));
+                DiskPlan.BytesFor(image.Bytes), c.Image.Reserve);
             if (plan.Problem != null) throw new InvalidOperationException(plan.Problem);
             Firmware.CheckAccess();
+            if (image.Signed)
+                WithEsp(root =>
+                {
+                    if (OthersGrubWay(root))
+                        throw new InvalidOperationException("Another Linux that starts with Secure Boot is on this computer already, and the Secure Boot image would be in its way. " +
+                            "Nothing was changed. Sona can be installed from a USB stick instead.");
+                });
 
             var s = new State
             {
@@ -108,13 +117,16 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
                 if (letter.Length != 1) throw new InvalidOperationException("The installer's partition got no drive letter, so nothing could be copied to it.");
 
                 Step(25, "Putting the boot loader on the EFI partition.");
-                var loaderBytes = ReadFromIso(c.IsoPath, "/sona-wininst/systemd-bootx64.efi");
+                var loaderFiles = image.EspFiles.ToDictionary(f => f.Value, f => ReadFromIso(c.IsoPath, f.Key));
                 s.EspLoader = true; s.Save();
                 WithEsp(root =>
                 {
-                    string folder = Path.Combine(root, LoaderFolder);
-                    Directory.CreateDirectory(folder);
-                    File.WriteAllBytes(Path.Combine(folder, "BOOTX64.EFI"), loaderBytes);
+                    foreach (var file in loaderFiles)
+                    {
+                        string path = Path.Combine(root, file.Key.Replace('/', '\\'));
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        File.WriteAllBytes(path, file.Value);
+                    }
                 });
 
                 Step(28, "Adding a startup entry for the installer.");
@@ -127,6 +139,8 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
                 Step(30, "Copying Sona's install disc onto its partition. This takes a few minutes.");
                 string target = letter + ":\\";
                 CopyFromIso(c.IsoPath, image, target, cancel);
+                // systemd-boot's entry. (GRUB, on the Secure Boot image, has its
+                // menu from the disc, on the EFI partition.)
                 string entry = "title Sona installer\nsort-key 0-sona-installer\nlinux /sona-wininst/bzImage\n" +
                                "initrd /sona-wininst/initrd\noptions " + image.Options + "\n";
                 Directory.CreateDirectory(Path.Combine(target, @"loader\entries"));
@@ -153,7 +167,7 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
 
                 s.Ready = true; s.Save();
                 // The download is on SONAWIN now, checked: the copy on drive C
-                // (about 5 GB) is no longer needed. A disc the person gave is kept.
+                // is no longer needed. A disc the person gave is kept.
                 if (string.Equals(Path.GetDirectoryName(Path.GetFullPath(c.IsoPath)), Path.GetFullPath(State.Folder), StringComparison.OrdinalIgnoreCase))
                 {
                     try { File.Delete(c.IsoPath); Log("The downloaded disc on drive C was deleted; its copy is on the installer's partition."); }
@@ -231,6 +245,15 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
             finally { Tools.Run(mountvol, $"{letter}: /d", null, 60); }
         }
 
+        static string GrubWay(string root) => Path.Combine(root, DiscImage.GrubWay.Replace('/', '\\'));
+
+        /// <summary>Whether another system has its file where Ubuntu's GRUB looks first.</summary>
+        static bool OthersGrubWay(string root)
+        {
+            string way = GrubWay(root);
+            return File.Exists(way) && File.ReadAllText(way).IndexOf(DiscImage.GrubWayMark, StringComparison.Ordinal) < 0;
+        }
+
         static IEnumerable<char> DriveInfoNames()
         {
             foreach (var d in DriveInfo.GetDrives()) yield return char.ToUpperInvariant(d.Name[0]);
@@ -240,6 +263,7 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
         public void RestartIntoInstaller(State s, bool restartNow = true)
         {
             Firmware.SetBootNext(s.BootEntry);
+            // (GRUB, which the Secure Boot image starts with, doesn't look at it.)
             try { Firmware.SetLoaderOneShot(LoaderEntryId); } catch (Exception e) { Log("The boot loader's one-time entry could not be set (not needed): " + e.Message); }
             Log($"BootNext is Boot{s.BootEntry:X4}.");
             if (restartNow)
@@ -266,6 +290,12 @@ if (-not $p.DriveLetter -or [int][char]$p.DriveLetter -eq 0) {{
                 {
                     string folder = Path.Combine(root, LoaderFolder);
                     if (Directory.Exists(folder)) Directory.Delete(folder, true);
+                    string way = GrubWay(root);
+                    if (!File.Exists(way) || OthersGrubWay(root)) return;
+                    File.Delete(way);
+                    // The folders it was in, as far as nothing else is in them.
+                    for (string up = Path.GetDirectoryName(way); up.Length > root.Length && !Directory.EnumerateFileSystemEntries(up).Any(); up = Path.GetDirectoryName(up))
+                        Directory.Delete(up);
                 }));
             if (s.InstallerMade)
                 Try("the installer's partition", () => Tools.PowerShell($@"

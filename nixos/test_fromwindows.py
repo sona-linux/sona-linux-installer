@@ -23,6 +23,9 @@ spec = importlib.util.spec_from_file_location("sfw", os.path.join(folder, "sona_
 sfw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sfw)
 
+# The command line, as it is on the regular disc.
+sfw.opts = types.SimpleNamespace(offline=False, signed=False, loader="", install_files="", hardware="", user="nixos")
+
 passed = failed = 0
 
 
@@ -86,6 +89,83 @@ with tempfile.TemporaryDirectory() as d:
     check("answers with a matching checksum are read", sfw.read_answers(d)["username"] == "pat")
     open(os.path.join(d, sfw.ANSWERS), "wb").write(raw + b" ")
     check("changed answers are refused", raises(lambda: sfw.read_answers(d)))
+
+# The full disc has all of Sona on it, the others don't.
+check("the smaller discs say that they need the internet", "must be online" in sfw.describe(a)[-1])
+check("the full disc says that it doesn't", "needs no internet" in sfw.describe(a, offline=True)[-1]
+      and not any("must be online" in line for line in sfw.describe(a, offline=True)))
+
+
+def started(offline):
+    """What main() does up to the last chance to stop, without a network."""
+    did, before, argv = [], dict(vars(sfw)), sys.argv
+    sys.argv = ["sona_fromwindows.py"] + ["--offline"] * offline
+    vars(sfw).update(
+        from_windows=lambda: True, setup_run=lambda: None, wait_for_listener=lambda: True, say=did.append,
+        read_answers=lambda: a, find_disk=lambda g: "/dev/none", sonawin_node=lambda: "/dev/none1",
+        connect=lambda answers: did.append("CONNECT"), countdown=lambda seconds: did.append("COUNTDOWN"))
+
+    def stop(why):
+        did.append("STOP " + why)
+        raise SystemExit
+    sfw.stop_unchanged = stop
+    try:
+        sfw.main()
+    except SystemExit:
+        pass
+    finally:
+        vars(sfw).update(before)
+        sys.argv = argv
+    return did
+
+
+did = started(False)
+check("without the internet the smaller discs stop, with nothing changed",
+      "CONNECT" in did and "COUNTDOWN" not in did and "without the internet" in did[-1], did)
+did = started(True)
+check("the full disc goes on, and nobody is asked for the internet", "CONNECT" not in did and "COUNTDOWN" in did, did)
+
+# Before the disk is changed: what is in use on it is let go of, and only that.
+# The live system's own swap (compressed memory) is needed by the installation.
+did, before = [], dict(vars(sfw))
+sfw.out = lambda cmd, **more: json.dumps({"blockdevices": [{"path": "/dev/x", "type": "disk", "mountpoints": [None], "children": [
+    {"path": "/dev/x1", "type": "part", "mountpoints": ["/media/data"]},
+    {"path": "/dev/x2", "type": "part", "mountpoints": ["[SWAP]"]},
+    {"path": "/dev/x3", "type": "part", "mountpoints": ["/iso"]}]}]})
+sfw.run = lambda cmd, **more: did.append(cmd)
+sfw.unmount_others("/dev/x", "/dev/x3")
+vars(sfw).update(before)
+check("only the disk's own swap is switched off, and SONAWIN stays",
+      did == [["umount", "/media/data"], ["swapoff", "/dev/x2"]], did)
+
+# The way back in after Windows is erased: one file, or all that Ubuntu signed.
+with tempfile.TemporaryDirectory() as d:
+    sfw.LOG = os.path.join(d, "log")
+    iso, esp, real_iso = os.path.join(d, "iso"), os.path.join(d, "esp"), sfw.ISO
+    sfw.ISO = iso
+    where = {"shimx64.efi": sfw.LOADER_DIR + "/BOOTX64.EFI", "grubx64.efi": sfw.LOADER_DIR + "/grubx64.efi",
+             "grub-way.cfg": sfw.GRUB_WAY}
+    for name, to in where.items():
+        sfw.write_file(os.path.join(iso, "sona-wininst", name), to, 0o444)
+    sfw.write_file(os.path.join(iso, "sona-wininst/boot.json"), json.dumps(
+        {"esp_files": [{"from": "/sona-wininst/" + name, "to": to} for name, to in where.items()]}))
+    sfw.opts.loader = os.path.join(iso, "sona-wininst/shimx64.efi")
+    sfw.put_loader(esp)
+    check("the regular disc's boot loader is one file", os.path.exists(f"{esp}/{sfw.LOADER_DIR}/BOOTX64.EFI")
+          and not os.path.exists(f"{esp}/{sfw.GRUB_WAY}"))
+    sfw.opts.signed = True
+    sfw.put_loader(esp)
+    sfw.put_loader(esp)     # (a second time, after a failure)
+    check("the Secure Boot disc's are all there", all(
+        open(f"{esp}/{n}").read() == n for n in (sfw.LOADER_DIR + "/grubx64.efi", sfw.GRUB_WAY)))
+    sfw.write_file(f"{esp}/{sfw.GRUB_WAY}", "source /EFI/sona/grub.cfg\n")
+    sfw.way_to_installer(esp)
+    check("after a failure, GRUB finds the installer again", open(f"{esp}/{sfw.GRUB_WAY}").read() == sfw.GRUB_WAY)
+    sfw.way_to_installer(os.path.join(d, "nothing"))
+    check("and nothing is written where no start partition is", not os.path.exists(os.path.join(d, "nothing")))
+    sfw.write_file(os.path.join(iso, "sona-wininst/boot.json"), '{"esp_files": [{"from": "/x", "to": "EFI/Microsoft/x"}]}')
+    check("no start file goes anywhere else", raises(lambda: sfw.put_loader(esp)))
+    sfw.opts.signed, sfw.opts.loader, sfw.ISO = False, "", real_iso
 
 # Disk plans, on a 256 GB disk of 512-byte sectors laid out as Windows
 # and the Windows program leave it.

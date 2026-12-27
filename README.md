@@ -21,7 +21,7 @@ It is made for blind people first:
   stick: the Sona desktop with the Linda screen reader talking. It says
   what it is going to do, and gives 30 seconds to press Escape and stop
   before it changes anything. Then it installs by itself, over the
-  internet.
+  internet or, with the full image, without it.
 
 ## What it does, step by step
 
@@ -29,10 +29,10 @@ It is made for blind people first:
    - UEFI and a GPT disk. Old legacy-BIOS or MBR computers are refused,
      with an explanation (Sona can still be installed from a USB stick).
    - Free space: next to Windows, Sona needs at least 40 GB (60 or more is
-     better), on top of 15 GB Windows keeps free and 6 GB for the download
-     while it is on drive C. It asks Windows how far drive C can shrink
+     better), on top of 15 GB Windows keeps free and the room for the
+     download while it is on drive C. It asks Windows how far drive C can shrink
      (`Get-PartitionSupportedSize`). The download needs about 7 GB free on
-     drive C.
+     drive C, or 13 GB for the full image.
    - BitLocker or Device Encryption (`Win32_EncryptableVolume`). If it is
      on, BitLocker is paused for three restarts while installing. Next to
      Windows, Windows may ask for the recovery key when started from Sona's
@@ -44,34 +44,46 @@ It is made for blind people first:
      be damaged.
    - On a laptop, the charger must be plugged in.
    - Memory (4 GB at least; 8 GB is better) and the internet.
-2. **Choice**: *Next to Windows* (choose the size) or *Replace Windows*.
+2. **Which image of Sona** (`src/Core/SonaImage.cs`). It asks sonalinux.com
+   which of the three it has, says what is in the way of each on this
+   computer, and marks the one that suits it:
+   - *Regular*, `sona.iso`, about 5 GB. It needs the internet while
+     installing too, and Secure Boot off.
+   - *Full*, `sona-full.iso`, about 11 GB. Once it is downloaded, Sona
+     installs without the internet. Secure Boot has to be off.
+   - *Secure Boot*, `sona-secure-boot.iso`, about 5 GB. It may or may not
+     start, depending on the computer's firmware (see below). It needs the
+     internet while installing.
+3. **Choice**: *Next to Windows* (choose the size) or *Replace Windows*.
    Replacing asks twice, naming the exact disk, and offers to copy
    Documents, Desktop, Music, Pictures, Videos and Downloads to a USB drive
    first (with Windows' robocopy).
-3. **Your account**: full name, user name, password (twice) and computer
+4. **Your account**: full name, user name, password (twice) and computer
    name, filled in from Windows where it can. The password leaves the
    program only as a SHA-512 crypt hash (`$6$`). If Windows is on Wi-Fi, it
    offers to carry that network and its password over
    (`netsh wlan export profile key=clear`, read and deleted at once).
    Time zone, keyboard layout and language are taken from Windows.
-4. **Downloads** Sona's install disc (`sona.iso`, the same file as for a
-   USB stick, about 5 GB) from sonalinux.com. The fingerprint (SHA-256,
-   the `sona.iso.sha256` file beside the disc) is read from there over
+5. **Downloads** that image (the same file as for a USB stick) from
+   sonalinux.com. The fingerprint (SHA-256, the `.sha256` file beside the
+   disc) is read from there over
    HTTPS only. A download that doesn't match is thrown away, never
    used. An interrupted download carries on where it
    stopped. The disc is kept in `%ProgramData%\SonaLinuxInstaller`, which
    only administrators can change, and deleted once it is on SONAWIN.
-5. **A spoken summary** of everything that will happen. Nothing has been
+6. **A spoken summary** of everything that will happen. Nothing has been
    changed until you press Install and say yes.
-6. **The changes**, each written down first in
+7. **The changes**, each written down first in
    `%ProgramData%\SonaLinuxInstaller\state.json`:
    1. BitLocker paused (if on), Fast Startup off.
    2. Drive C shrunk with Windows' own `Resize-Partition`, if needed.
-   3. A 6 GB FAT32 partition, label `SONAWIN`, made straight after Sona's
+   3. A FAT32 partition of 6 GB, or 12 GB for the full image, label
+      `SONAWIN`, made straight after Sona's
       space (`New-Partition`, `Format-Volume`). A disc that needs more gets
       more.
    4. The boot loader (systemd-boot, from Sona's image) copied to
-      `\EFI\sona-installer\BOOTX64.EFI` on Windows' EFI partition.
+      `\EFI\sona-installer\BOOTX64.EFI` on Windows' EFI partition. For the
+      Secure Boot image: Ubuntu's shim, GRUB and a menu, see below.
    5. A UEFI startup entry, "Sona installer", added at the end of the boot
       order (Windows stays first).
    6. The disc's files copied onto SONAWIN (kernel, initrd, and the store
@@ -84,7 +96,7 @@ It is made for blind people first:
 
    If anything fails, everything done so far is put back: startup entry,
    boot loader, partition, the size of drive C, Fast Startup, BitLocker.
-7. **Restart now**: sets the one-time `BootNext` to the new entry and
+8. **Restart now**: sets the one-time `BootNext` to the new entry and
    restarts. Any later restart starts Windows as usual (BootNext is used
    once), so if the installer can't start, the computer simply comes back
    to Windows.
@@ -103,7 +115,8 @@ After    [EFI][MSR][ C: Windows    ][ space for Sona ][SONAWIN][Recovery]
 - The firmware starts `\EFI\sona-installer\BOOTX64.EFI` on Windows' EFI
   partition once (BootNext). Many firmwares only start programs from the
   EFI partition, so the boot loader goes there and not on SONAWIN (a lesson
-  from hop). It is systemd-boot, about 200 KB.
+  from hop). It is systemd-boot, about 200 KB. (The Secure Boot image
+  uses shim and GRUB in its place, see "Secure Boot".)
 - systemd-boot reads boot entries from its own partition and from an
   *XBOOTLDR* partition on the same disk. SONAWIN has the XBOOTLDR type, so
   systemd-boot finds `\loader\entries\sona-installer.conf` there and starts
@@ -159,7 +172,8 @@ Then the disc:
   disc has comes from it, but it does not have all of Sona, so **the
   internet is needed**: the disc connects first (a cable, or the Wi-Fi
   network carried over from Windows) and stops, with nothing changed, if
-  the internet can't be reached.
+  the internet can't be reached. The full image has all of Sona, and asks
+  for no internet.
 - While it installs, it says how far it is, every ten percent, and once a
   minute that it is still working when there is nothing else to say.
 - Afterwards, in both modes: the Wi-Fi network carried over from Windows
@@ -174,25 +188,32 @@ Then the disc:
 
 ## Secure Boot
 
-Sona can't start with Secure Boot on yet: its boot loader and kernel are
-not signed. The program finds out (the registry value Windows keeps,
-`UEFISecureBootEnabled`) and explains that a sighted helper has to switch
-Secure Boot off in the firmware settings, whose screens do not talk. It has
-a button that restarts straight into those settings (`shutdown /r /fw`),
-and, if BitLocker is on, one to pause BitLocker first (otherwise Windows
-asks for its recovery key after Secure Boot is switched off).
+The regular and the full image can't start with Secure Boot on: their boot
+loader and kernel are not signed. The program finds out (the registry value
+Windows keeps, `UEFISecureBootEnabled`) and then lets you choose only the
+Secure Boot image. Or a sighted helper switches Secure Boot off in the firmware
+settings, whose screens do not talk. There is a button that restarts straight
+into those settings (`shutdown /r /fw`), and, if BitLocker is on, one to pause
+BitLocker first.
 
-What Sona would need to start with Secure Boot on:
+The Secure Boot image starts with what Ubuntu has signed, never changed: shim
+(signed by Microsoft), GRUB and the kernel (signed by Canonical).
 
-- **shim**, the small first-stage boot loader signed by Microsoft's UEFI CA,
-  which then trusts a key of the distribution's own (or one the person
-  enrolls with MokManager); and
-- signed boot files: on NixOS, [Lanzaboote](https://github.com/nix-community/lanzaboote)
-  signs Unified Kernel Images with a key of its own. Together with shim
-  (and a Sona key enrolled as a MOK, or Sona's key in shim's build, which
-  needs Microsoft's review), Sona could start with Secure Boot on. That is
-  work in Sona, not in this program; the installer image would need the
-  same.
+- They go into `\EFI\sona-installer` on Windows' EFI partition, with GRUB's
+  menu. A second small file, `\boot\grub\x86_64-efi\grub.cfg`, leads GRUB
+  to it, because Ubuntu's GRUB looks there first. If another Linux has its own
+  file there, the program stops, with nothing changed.
+- GRUB finds SONAWIN by its label, and starts the kernel and initrd on it. From
+  there on all is as with the other images.
+- The Sona it installs starts with Secure Boot on as well.
+
+Whether it starts depends on the firmware. The program looks at what it can
+know before the download or the restart: whether the firmware trusts the key of
+Microsoft's that Linux is signed with (some makers trust only Windows until a
+setting is changed), and whether an update has put these start files on the list
+of those that must not start any more (SBAT). What it can't know: other flaws
+of a maker's firmware. If nothing is heard for five minutes after the restart,
+switch the computer off and on again, and Windows starts as before.
 
 ## Safety
 
@@ -214,9 +235,10 @@ What Sona would need to start with Secure Boot on:
 ## Requirements
 
 Windows 10 or 11, 64-bit, with .NET Framework 4.8 (part of Windows 10 1903
-and later, and of Windows 11). A UEFI computer with a GPT disk, Secure Boot
-off, 4 GB of memory or more (8 is better), about 7 GB free on drive C,
-the internet for the download, and an administrator account.
+and later, and of Windows 11). A UEFI computer with a GPT disk, 4 GB
+of memory or more (8 is better), about 7 GB free on drive C (13 GB for the
+full image), the internet for the download, and an administrator account. Secure
+Boot has to be off, unless the Secure Boot image is chosen.
 
 ## Building
 
@@ -244,7 +266,8 @@ Command line, for testing (no window):
 
 `FILE` is JSON: `{"mode": "alongside" or "replace", "sona_gb": 45,
 "username": "...", "password": "...", "full_name": "...", "hostname":
-"...", "iso": "D:\\sona.iso"` or `"source_url": "http://...",
+"...", "image": "regular", "full" or "secureboot", "iso":
+"D:\\sona.iso"` or `"source_url": "http://...",
 "sha256": "...", "carry_wifi": false, "cancel_seconds": 30, "allow":
 ["secureboot"], "restart": true}`.
 

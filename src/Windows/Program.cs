@@ -113,6 +113,9 @@ namespace Sona.Installer
             Logging.Write($"Disk {s.Pc.DiskNumber} {s.Pc.DiskGuid} {s.Pc.PartitionStyle} {s.Pc.DiskSize}; C {s.Pc.C?.Size} min {s.Pc.CSizeMin}; " +
                           $"max for Sona {s.MaxSonaGB} GB; ESP {s.Pc.Esp?.Guid}; time zone {s.Pc.TimeZoneId} -> {WindowsMaps.TimeZone(s.Pc.TimeZoneId)}; " +
                           $"keyboard {s.Pc.Keyboard} -> {WindowsMaps.Keymap(s.Pc.Keyboard)}; culture {s.Pc.Culture}");
+            foreach (var image in SonaImage.All)
+                Logging.Write($"{image.Id}: up to {s.Pc.MaxSonaBytes(image) / DiskPlan.GB} GB for Sona; " + (s.Problem(image) ?? "can be used"));
+            Logging.Write(SonaImage.Suggest(s.Pc.SecureBoot, out string why) + ": " + why);
             return s.Blocked ? 2 : 0;
         }
 
@@ -133,6 +136,7 @@ namespace Sona.Installer
 
         /// <summary>
         /// The answers file for testing: {"mode": "alongside" or "replace", "sona_gb": 45,
+        /// "image": "regular", "full" or "secureboot",
         /// "username", "password", "full_name", "hostname", "iso" (a local image) or
         /// "source_url" with "sha256", "carry_wifi": false, "allow": ["secureboot", ...]
         /// (checks to let through), "restart": true, "test_fail_at": 95 (fail on purpose
@@ -151,6 +155,9 @@ namespace Sona.Installer
             c.HostName = Json.Str(o, "hostname") ?? WindowsMaps.HostName(Environment.MachineName);
             c.IsoPath = Json.Str(o, "iso") ?? "";
             c.IsoSha256 = Json.Str(o, "sha256") ?? "";
+            var image = SonaImage.ById(Json.Str(o, "image") ?? SonaImage.Regular.Id);
+            if (image == null) { Logging.Write("The answers name an image this program does not know."); return 3; }
+            c.Image = image;
             s.DownloadUrl = Json.Str(o, "source_url") ?? "";
             s.DownloadSha256 = Json.Str(o, "sha256") ?? "";
             var allow = new HashSet<string>();
@@ -163,6 +170,8 @@ namespace Sona.Installer
                     Logging.Write("Stopped by a check: " + check.Text);
                     return 2;
                 }
+            string problem = s.Problem(image);
+            if (problem != null && !allow.Contains("image")) { Logging.Write("Stopped: " + problem); return 2; }
             if (Json.Bool(o, "carry_wifi") && s.Pc.WifiSsid.Length > 0)
             {
                 string key = Wifi.Password(s.Pc.WifiSsid, out string why);

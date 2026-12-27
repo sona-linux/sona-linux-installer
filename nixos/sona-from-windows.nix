@@ -18,6 +18,20 @@
 #                     and the entry the Windows program writes there
 #   boot.json         how to start them, and how to lay out the store
 #
+# On a disc that is to start with Secure Boot on (sona.fromWindows.signedLoader),
+# systemd-boot, which nobody signed, is not used. In its place are shim, GRUB
+# and shim's key manager, as Ubuntu has them signed, and never changed:
+#   shimx64.efi, grubx64.efi, mmx64.efi
+#   grub.cfg          GRUB's menu: it finds SONAWIN by its label, and starts
+#                     the kernel from there. If that can't be done, it goes
+#                     back to the firmware, which then starts Windows
+#   grub-way.cfg      leads to that menu, from the first place where Ubuntu's
+#                     GRUB looks (boot/grub/x86_64-efi/grub.cfg). Without it,
+#                     GRUB would take the menu of an Ubuntu stick that happens
+#                     to be plugged in
+# and boot.json (format 3) says where each goes on the EFI partition. The
+# kernel has to be one that Canonical signed too; the disc sees to that.
+#
 # Started from Windows, the system is the live disc as always (the Sona
 # desktop, Linda talking) with three differences:
 #   1. Its store comes from SONAWIN, not from a DVD or USB stick. The
@@ -59,15 +73,66 @@ let
   };
   startedConfig = started.config;
 
-  boot = pkgs.writeText "boot.json" (builtins.toJSON {
+  signed = cfg.signedLoader != null;
+  options = "init=${startedConfig.system.build.toplevel}/init "
+    + toString startedConfig.boot.kernelParams;
+
+  grubMenu = pkgs.runCommand "sona-from-windows-grub.cfg"
+    { nativeBuildInputs = [ pkgs.grub2_efi ]; menu = ''
+      # Written by nixos/sona-from-windows.nix in sona-linux-installer.
+      set default=0
+      # For when it can't be started: nobody reads the screen aloud here.
+      set fallback=1
+      set timeout=0
+      terminal_input console
+      terminal_output console
+      search --no-floppy --set=root --label SONAWIN
+      # Two beeps: Sona comes by itself.
+      play 960 440 1 0 4 440 1
+      menuentry "Sona installer" {
+        echo "Starting Sona. This can take a few minutes."
+        linux /sona-wininst/bzImage ${options}
+        initrd /sona-wininst/initrd
+      }
+      menuentry "Back to Windows" {
+        exit
+      }
+    ''; passAsFile = [ "menu" ]; } ''
+    grub-script-check "$menuPath"
+    cp "$menuPath" $out
+  '';
+  # (The Windows program knows the file as its own by the folder's name in it.)
+  grubWay = pkgs.writeText "grub-way.cfg" ''
+    # Written by the Sona Linux Installer.
+    source /EFI/sona-installer/grub.cfg
+  '';
+  # Where each file goes on the EFI partition.
+  espFiles = {
+    "shimx64.efi" = "EFI/sona-installer/BOOTX64.EFI";
+    "grubx64.efi" = "EFI/sona-installer/grubx64.efi";
+    "mmx64.efi" = "EFI/sona-installer/mmx64.efi";
+    "grub.cfg" = "EFI/sona-installer/grub.cfg";
+    "grub-way.cfg" = "boot/grub/x86_64-efi/grub.cfg";
+  };
+  signedFiles = {
+    "grub.cfg" = "${grubMenu}";
+    "grub-way.cfg" = "${grubWay}";
+  } // lib.genAttrs [ "shimx64.efi" "grubx64.efi" "mmx64.efi" ] (name: "${cfg.signedLoader}/${name}");
+  # (The started system must not refer to these: the menu has its path in it,
+  # and Nix would go round and round. sona_fromwindows.py finds them on
+  # SONAWIN.)
+
+  boot = pkgs.writeText "boot.json" (builtins.toJSON ({
     # 2: the big disc, with the store in parts (format 1 was the network
     # installer's, copied whole into memory; it is gone).
-    format = 2;
+    # 3: the same, started with Ubuntu's signed shim and GRUB.
+    format = if signed then 3 else 2;
     label = "SONAWIN";
     version = config.system.nixos.label;
     kernel = "/sona-wininst/bzImage";
     initrd = "/sona-wininst/initrd";
-    loader = "/sona-wininst/systemd-bootx64.efi";
+    # Sona installs from this disc without the internet.
+    offline = cfg.offline;
     squashfs = "/nix-store.squashfs";
     # The Windows program writes the store as these parts, in order.
     squashfs_parts = {
@@ -75,16 +140,19 @@ let
       digits = 3;
       bytes = partBytes;
     };
-    options = "init=${startedConfig.system.build.toplevel}/init "
-      + toString startedConfig.boot.kernelParams;
-  });
+    inherit options;
+  } // (if signed then {
+    esp_files = lib.mapAttrsToList (name: to: { from = "/sona-wininst/${name}"; inherit to; }) espFiles;
+  } else {
+    loader = "/sona-wininst/systemd-bootx64.efi";
+  })));
 
   files = {
     "bzImage" = "${startedConfig.boot.kernelPackages.kernel}/${startedConfig.system.boot.loader.kernelFile}";
     "initrd" = "${startedConfig.system.build.initialRamdisk}/${startedConfig.system.boot.loader.initrdFile}";
-    "systemd-bootx64.efi" = "${config.systemd.package}/lib/systemd/boot/efi/systemd-bootx64.efi";
     "boot.json" = "${boot}";
-  };
+  } // (if signed then signedFiles else { "systemd-bootx64.efi" = systemdBoot; });
+  systemdBoot = "${config.systemd.package}/lib/systemd/boot/efi/systemd-bootx64.efi";
 
   python = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
 
@@ -160,6 +228,23 @@ in
       type = lib.types.str;
       default = config.services.displayManager.autoLogin.user;
       description = "The live session's user, who hears what the install says.";
+    };
+    offline = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether everything the new computer needs is on this disc, so that
+        nobody is asked for the internet.
+      '';
+    };
+    signedLoader = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        A folder with Ubuntu's signed start files (shimx64.efi, grubx64.efi
+        and mmx64.efi), for a disc that starts with Secure Boot on. The
+        started system then has to have a kernel that Canonical signed.
+      '';
     };
     started = lib.mkOption {
       type = lib.types.bool;
@@ -255,8 +340,9 @@ in
             "${programs}/share/sona-from-windows/sona_fromwindows.py"
             "--user" cfg.liveUser
             "--install-files" cfg.installFiles
-            "--loader" files."systemd-bootx64.efi"
-          ] ++ lib.optionals (cfg.hardwareScript != null) [
+          ] ++ (if signed then [ "--signed" ] else [ "--loader" systemdBoot ])
+            ++ lib.optional cfg.offline "--offline"
+            ++ lib.optionals (cfg.hardwareScript != null) [
             "--hardware" "${cfg.hardwareScript}"
           ]);
           Restart = "no";
