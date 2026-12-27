@@ -36,7 +36,8 @@ namespace Sona.Installer
         CancellationTokenSource cancel;
         State readyState;
 
-        // The choice and account pages' controls (kept between pages).
+        // The image, choice and account pages' controls (kept between pages).
+        RadioButton[] images;
         RadioButton alongside, replace;
         TextBox size;
         TextBox fullName, userName, password, password2, hostName;
@@ -225,7 +226,7 @@ namespace Sona.Installer
             NewPage("Welcome",
                 "The Sona Linux Installer puts Sona, the Linux made for blind people, on this computer, with no USB stick. " +
                 "Sona can go next to Windows, so that you choose between them each time the computer starts, or it can replace Windows.\n\n" +
-                "First this program checks the computer. Then you choose, and it downloads Sona's installer. " +
+                "First this program checks the computer. Then you choose which image of Sona it downloads: a small one, one that installs without the internet, or one for Secure Boot. " +
                 "Nothing on this computer is changed until you have heard a summary of everything that will happen, and said yes.\n\n" +
                 "Press Next (Alt+N) to check this computer. Quit is Alt+Q. The Speak each step check box (Alt+S) switches this program's own voice on or off.",
                 "&Next: check this computer", ShowChecks);
@@ -277,7 +278,7 @@ namespace Sona.Installer
                 ? "Something has to be put right before Sona can be installed. The problems come first in this list.\n\n"
                 : "This computer is ready for Sona.\n\n";
             var ordered = session.Checks.OrderBy(c => c.State == CheckState.Blocker ? 0 : c.State == CheckState.Warning ? 1 : 2).Select(c => c.ToString());
-            NewPage("What was found", intro + string.Join("\n\n", ordered), "&Next: choose", blocked ? (Action)null : ShowChoice, ShowWelcome);
+            NewPage("What was found", intro + string.Join("\n\n", ordered), "&Next: choose an image", blocked ? (Action)null : ShowImage, ShowWelcome);
             AddButton("&Check again", ShowChecks);
             var pc = session.Pc;
             if (pc.BitLocker == BitLockerState.On)
@@ -286,7 +287,7 @@ namespace Sona.Installer
                 if (pc.SecureBoot)
                     AddButton("&Pause BitLocker for three restarts", () => Work("Pausing BitLocker", () =>
                         CheckRun("manage-bde.exe", $"-protectors -disable {Environment.GetEnvironmentVariable("SystemDrive")} -RebootCount 3"),
-                        () => Announce("BitLocker is paused for the next three restarts. You can switch Secure Boot off now.")));
+                        () => Announce("BitLocker is paused for the next three restarts. You can change the firmware settings now.")));
                 AddButton("Turn &off BitLocker (decrypt drive C)", () =>
                 {
                     if (!Confirm("Turn off BitLocker? Windows decrypts drive C in the background; this can take an hour or more. Check again when it has finished.")) return;
@@ -297,7 +298,7 @@ namespace Sona.Installer
             if (pc.SecureBoot)
                 AddButton("Restart into the &firmware settings", () =>
                 {
-                    if (Confirm("Restart now, straight into this computer's firmware settings? Their screens do not talk, so a sighted helper is needed there to switch Secure Boot off."))
+                    if (Confirm("Restart now, straight into this computer's firmware settings? Their screens do not talk, so a sighted helper is needed there to change Secure Boot."))
                         CheckRun("shutdown.exe", "/r /fw /t 5");
                 });
             Announce(blocked ? "Something must be put right first." : "This computer is ready. Press Next to choose.");
@@ -315,6 +316,38 @@ namespace Sona.Installer
             }, () => Announce("The recovery key is saved in the file BitLocker recovery key, on your Desktop. Copy it somewhere other than this computer."));
         }
 
+        void ShowImage()
+        {
+            var suggested = SonaImage.Suggest(session.Pc.SecureBoot, out string why);
+            // What is in the way of each comes with it, so that nobody has to try them out.
+            var about = SonaImage.All.Select(i =>
+            {
+                string problem = session.Problem(i);
+                return i.About + (problem == null ? "" : " Not possible right now: " + problem);
+            });
+            NewPage("Which image of Sona?",
+                "Sona comes in three images. This program downloads the one you choose, and installs Sona from it.\n\n" +
+                string.Join("\n\n", about) + "\n\n" + why + " It is marked below. Tab to the list and use the arrow keys to choose another one.",
+                "&Next", ImageDone, ShowCheckResults);
+            var chosen = imageChosen ? session.Choices.Image : suggested;
+            images = SonaImage.All.Select(i => new RadioButton { Text = i.Label, Tag = i, AutoSize = true, MaximumSize = new Size(800, 0), Checked = i == chosen }).ToArray();
+            page.Controls.AddRange(images);
+        }
+
+        bool imageChosen;
+
+        void ImageDone()
+        {
+            var button = images.FirstOrDefault(b => b.Checked);
+            if (button == null) { Announce("Choose one of the three images first."); images[0].Select(); return; }
+            var image = (SonaImage)button.Tag;
+            string problem = session.Problem(image);
+            if (problem != null) { Announce(problem); button.Select(); return; }
+            session.Choose(image);
+            imageChosen = true;
+            ShowChoice();
+        }
+
         void ShowChoice()
         {
             bool canAlongside = session.CanGoAlongside;
@@ -325,7 +358,7 @@ namespace Sona.Installer
                     : $"Sona can't go next to Windows here: there is not enough free space on drive C (Sona needs {DiskPlan.MinSonaGB} GB).\n\n") +
                 "Replace Windows: everything on Windows' disk is erased, Windows, programs and files, and Sona gets the whole disk. " +
                 "You can copy your Documents, Desktop, Music, Pictures, Videos and Downloads folders to a USB drive first.",
-                "&Next: your account", ChoiceDone, ShowCheckResults);
+                "&Next: your account", ChoiceDone, ShowImage);
             alongside = new RadioButton { Text = "Next to &Windows", AutoSize = true, Enabled = canAlongside, Checked = canAlongside && session.Choices.Mode == InstallMode.Alongside };
             replace = new RadioButton { Text = "&Replace Windows (erase the disk)", AutoSize = true, Checked = !alongside.Checked };
             page.Controls.Add(alongside);
@@ -390,7 +423,8 @@ namespace Sona.Installer
             }
             if (session.Choices.Mode == InstallMode.Alongside)
             {
-                var plan = DiskPlan.Make(InstallMode.Alongside, session.Pc.C, session.Pc.CSizeMin, session.Pc.Partitions, session.Pc.DiskSize, (long)session.Choices.SonaGB * DiskPlan.GB);
+                var plan = DiskPlan.Make(InstallMode.Alongside, session.Pc.C, session.Pc.CSizeMin, session.Pc.Partitions, session.Pc.DiskSize, (long)session.Choices.SonaGB * DiskPlan.GB,
+                    session.Choices.Image.InstallerBytes, session.Choices.Image.Reserve);
                 if (plan.Problem != null) { Announce(plan.Problem); size.Select(); return; }
             }
             ShowAccount();
@@ -447,7 +481,7 @@ namespace Sona.Installer
         void ShowDownload()
         {
             NewPage("Downloading Sona's install disc",
-                "Sona's install disc (about 5 GB) is being downloaded from sonalinux.com. " +
+                $"Sona's install disc, {session.Choices.Image.Name}, is being downloaded from sonalinux.com. It is about {session.Choices.Image.AboutGB} GB. " +
                 "Its fingerprint (SHA-256) is read over a secure connection and checked, so a damaged or changed download is never used. " +
                 "If the download stops, it carries on where it left off. On a slow connection this takes a long time.",
                 null, null, ShowAccount);
@@ -457,7 +491,12 @@ namespace Sona.Installer
             var stop = AddButton("S&top downloading", () => cancel?.Cancel());
             var token = cancel.Token;
             Work("Downloading", () => session.Download(token).GetAwaiter().GetResult(), () => { cancel = null; ShowSummary(); },
-                failed: () => cancel = null, allowClose: true);
+                failed: () =>
+                {
+                    cancel = null;
+                    // The server doesn't have it: straight to choosing another one.
+                    if (session.Missing(session.Choices.Image)) ShowImage();
+                }, allowClose: true);
         }
 
         void ShowSummary()

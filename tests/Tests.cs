@@ -33,6 +33,8 @@ namespace Sona.Installer.Tests
             ShaCryptTests();
             LoadOptionTests();
             DiskPlanTests();
+            ImageTests();
+            SbatTests();
             MapsTests();
             // Sona's side is in this repository (../nixos); another folder can be given.
             string sonaSide = args.Length > 1 ? args[1] : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "nixos"));
@@ -146,6 +148,108 @@ namespace Sona.Installer.Tests
             Ok(plan2.Problem == null && !plan2.Shrink, "plan: uses free space after C without shrinking");
         }
 
+        static void ImageTests()
+        {
+            Ok(string.Join(" ", SonaImage.All.Select(i => i.Url)) ==
+               "https://sonalinux.com/sona.iso https://sonalinux.com/sona-full.iso https://sonalinux.com/sona-secure-boot.iso",
+               "images: the three discs, from sonalinux.com over HTTPS only");
+            Ok(SonaImage.All.All(i => i.SumUrl == i.Url + ".sha256" && SonaImage.ById(i.Id) == i) && SonaImage.ById("other") == null, "images: each checksum beside its disc, each found by its name");
+            // The real discs of December 26, 2026.
+            foreach (var disc in new[] { (SonaImage.Regular, 4_937_232_384L), (SonaImage.Full, 11_238_545_408L), (SonaImage.SecureBoot, 5_248_696_320L) })
+                Ok(DiskPlan.BytesFor(disc.Item2) <= disc.Item1.InstallerBytes && disc.Item1.Reserve > disc.Item2 && disc.Item1.AboutGB == (disc.Item2 + 500_000_000) / DiskPlan.GB,
+                   $"images: {disc.Item1.Name}'s sizes fit its disc");
+            var keys = SonaImage.All.Select(i => char.ToUpperInvariant(i.Label[i.Label.IndexOf('&') + 1])).ToList();
+            Ok(keys.Distinct().Count() == 3 && !keys.Intersect("BNQS").Any(), "images: an access key each, none of the window's own (" + string.Join(" ", keys) + ")");
+            Ok(SonaImage.All.All(i => i.Offline != i.Label.Contains("Needs the internet while installing")) && SonaImage.SecureBoot.Label.Contains("May not start on every computer"),
+               "images: each line says what it needs, and that Secure Boot may not work");
+
+            long room = 100 * DiskPlan.GB;
+            string Problem(SonaImage i, bool on, KeyTrust trust = KeyTrust.Unknown, long free = -1, bool here = false, bool? found = null) =>
+                i.Problem(on, trust, free < 0 ? room : free, here, new OnServer { Found = found });
+            Ok(SonaImage.All.All(i => Problem(i, false) == null), "images: with Secure Boot off, each can be chosen");
+            Ok(Problem(SonaImage.Regular, true) != null && Problem(SonaImage.Full, true) != null, "images: with Secure Boot on, not the regular and the full one");
+            Ok(Problem(SonaImage.SecureBoot, true, KeyTrust.Yes) == null && Problem(SonaImage.SecureBoot, true) == null, "images: with Secure Boot on, the one for it");
+            Ok(Problem(SonaImage.SecureBoot, true, KeyTrust.No) != null && Problem(SonaImage.SecureBoot, false, KeyTrust.No) == null, "images: not where the firmware trusts only Windows");
+            Ok(Problem(SonaImage.Full, false, free: 8 * DiskPlan.GB) != null && Problem(SonaImage.Regular, false, free: 8 * DiskPlan.GB) == null, "images: 8 GB free is enough for the regular one, not for the full one");
+            Ok(Problem(SonaImage.Full, false, free: DiskPlan.GB, here: true) == null, "images: a download that is there needs no more room");
+            Ok(SonaImage.All.All(i => Problem(i, false, found: false).Contains("not on sonalinux.com") && Problem(i, false, found: null) == null), "images: one that the server doesn't have is said, no answer is not that");
+            Ok(SonaImage.Suggest(true, out string why) == SonaImage.SecureBoot && why.Contains("Secure Boot is on") && SonaImage.Suggest(false, out why) == SonaImage.Regular && why.Contains("regular"),
+               "images: what is suggested, and why, is said");
+
+            // On a disk where the regular one just fits next to Windows, the full one needs its own room.
+            var c = P(3, 117, 100 * 1024, DiskPlan.BasicType);
+            var parts = new List<PartitionInfo> { P(1, 1, 100, DiskPlan.EspType), c };
+            long disk = c.End + 2 * DiskPlan.MiB, min = 20 * DiskPlan.GB;
+            long Max(SonaImage i) => DiskPlan.MaxSonaBytes(c, min, parts, disk, i.InstallerBytes, i.Reserve);
+            Ok(Max(SonaImage.Regular) - Max(SonaImage.Full) == DiskPlan.AlignUp(SonaImage.Full.InstallerBytes - SonaImage.Regular.InstallerBytes + 6 * DiskPlan.GB) ||
+               Math.Abs(Max(SonaImage.Regular) - Max(SonaImage.Full) - (6 * DiskPlan.GiB + 6 * DiskPlan.GB)) <= 2 * DiskPlan.MiB, "plan: the full image leaves less room for Sona, by its partition and its download");
+            var plan = DiskPlan.Make(InstallMode.Alongside, c, min, parts, disk, Max(SonaImage.Full), SonaImage.Full.InstallerBytes, SonaImage.Full.Reserve);
+            Ok(plan.Problem == null && plan.InstallerSize == 12 * DiskPlan.GiB && plan.NewCSize >= min + DiskPlan.WindowsReserve + 12 * DiskPlan.GB, "plan: the most offered with the full image fits, with room for its download");
+            Ok(DiskPlan.Make(InstallMode.Alongside, c, min, parts, disk, Max(SonaImage.Regular), SonaImage.Full.InstallerBytes, SonaImage.Full.Reserve).Problem != null, "plan: what fits with the regular image is refused with the full one");
+        }
+
+        /// <summary>A UEFI program with nothing in it but a section .sbat.</summary>
+        static byte[] EfiProgram(string sbat)
+        {
+            var pe = new byte[1024];
+            BitConverter.GetBytes(64).CopyTo(pe, 0x3C);
+            Encoding.ASCII.GetBytes("PE\0\0").CopyTo(pe, 64);
+            BitConverter.GetBytes((ushort)1).CopyTo(pe, 64 + 6);
+            int at = 64 + 24;
+            Encoding.ASCII.GetBytes(".sbat").CopyTo(pe, at);
+            byte[] text = Encoding.UTF8.GetBytes(sbat);
+            BitConverter.GetBytes(text.Length).CopyTo(pe, at + 8);
+            BitConverter.GetBytes(512).CopyTo(pe, at + 16);
+            BitConverter.GetBytes(512).CopyTo(pe, at + 20);
+            text.CopyTo(pe, 512);
+            return pe;
+        }
+
+        static void SbatTests()
+        {
+            byte[] grub = EfiProgram("sbat,1,SBAT Version,sbat,1,https://x\ngrub,5,Free Software Foundation,grub,2.14,https://y\ngrub.ubuntu,2,Ubuntu,grub2,2,https://z\n");
+            Ok(Sbat.SectionOf(grub).StartsWith("sbat,1,") && Sbat.Parse(Sbat.SectionOf(grub))["grub"] == 5, "sbat: read from a program");
+            Ok(Sbat.Refused("sbat,1,2025051000\nshim,4\ngrub,5\ngrub.proxmox,2\n", grub) == null, "sbat: the list of May 2025 lets it start");
+            Ok(Sbat.Refused("sbat,1,2025111000\nshim,4\ngrub,6\n", grub) == "grub", "sbat: a newer list refuses it");
+            Ok(Sbat.Refused("", grub) == null && Sbat.Refused("grub,6", new byte[10]) == null && Sbat.Refused("grub,6", new byte[2000]) == null, "sbat: no list, or no such section, refuses nothing");
+        }
+
+        /// <summary>A made-up sonalinux.com that has two of the three images.</summary>
+        sealed class FakeServer : System.Net.Http.HttpMessageHandler
+        {
+            public readonly List<string> Asked = new List<string>();
+            public bool Down, WebPage;
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancel)
+            {
+                lock (Asked) Asked.Add(request.Method + " " + request.RequestUri);
+                if (Down) throw new System.Net.Http.HttpRequestException("no such host");
+                string name = Path.GetFileName(request.RequestUri.AbsolutePath);
+                var reply = new System.Net.Http.HttpResponseMessage(name.StartsWith("sona-secure") ? HttpStatusCode.NotFound : HttpStatusCode.OK);
+                reply.Content = name.EndsWith(".sha256") ? new System.Net.Http.StringContent(WebPage ? "<html>" : new string(name[4] == '.' ? 'a' : 'b', 64) + "  " + name.Replace(".sha256", "") + "\n")
+                    : (System.Net.Http.HttpContent)new System.Net.Http.ByteArrayContent(new byte[1234]);
+                return Task.FromResult(reply);
+            }
+        }
+
+        static async Task ServerTests()
+        {
+            var server = new FakeServer();
+            var d = new Downloader(new System.Net.Http.HttpClient(server));
+            var full = await d.FindRelease(SonaImage.Full);
+            Ok(full.FileName == "sona-full.iso" && full.Sha256 == new string('b', 64) && full.Sources.Single().Url == "https://sonalinux.com/sona-full.iso", "download: the chosen image, with its own checksum");
+            var there = await d.Ask(SonaImage.Regular);
+            var missing = await d.Ask(SonaImage.SecureBoot);
+            Ok(there.Found == true && there.Bytes == 1234 && missing.Found == false, "download: which images the server has");
+            async Task<Exception> Fails(SonaImage i) { try { await d.FindRelease(i); return null; } catch (Exception e) { return e; } }
+            Ok(await Fails(SonaImage.SecureBoot) is ImageMissingException gone && gone.Message.Contains("Secure Boot image is not on sonalinux.com") && gone.Message.Contains("Choose another"),
+               "download: an image that the server doesn't have is said plainly");
+            Ok(server.Asked.All(a => a.Contains(" https://sonalinux.com/")), "download: nobody else is asked, and only over HTTPS");
+            server.WebPage = true;
+            Ok(await Fails(SonaImage.Regular) is InvalidOperationException page && !(page is ImageMissingException), "download: a web page in place of the checksum stops it");
+            server.Down = true;
+            Ok((await d.Ask(SonaImage.Regular)).Found == null && !(await Fails(SonaImage.Regular) is ImageMissingException), "download: a server that doesn't answer is not a missing image");
+        }
+
         static void MapsTests()
         {
             Ok(WindowsMaps.TimeZone("Central Standard Time") == "America/Chicago", "maps: time zone");
@@ -197,12 +301,7 @@ namespace Sona.Installer.Tests
         {
             Ok(Downloader.ParseSum("<!DOCTYPE html><html>") == null, "download: a web page is not a checksum");
             Ok(Downloader.ParseSum(new string('a', 64) + "  sona-26.11.20261203.dd3cfca-x86_64-linux.iso\n") == new string('a', 64), "download: checksum file read");
-            Ok(Downloader.FileName == "sona.iso", "download: the disc is sona.iso");
-            Ok(Downloader.Places.Length == 1 && Downloader.Places[0].Url == "https://sonalinux.com/sona.iso",
-               "download: from sonalinux.com only");
-            Ok(Downloader.SumPlaces.Length == 1 && Downloader.SumPlaces[0][1] == "https://sonalinux.com/sona.iso.sha256",
-               "download: the checksum from sonalinux.com only");
-            Ok(Array.TrueForAll(Downloader.SumPlaces, p => p[1].StartsWith("https://")), "download: the checksum is read over HTTPS only");
+            await ServerTests();
 
             // A small web server that breaks the connection half way the first time, to test carrying on.
             var data = new byte[3 * 1024 * 1024 + 17];
@@ -275,7 +374,8 @@ namespace Sona.Installer.Tests
                 var sq = iso.Find("/nix-store.squashfs");
                 Ok(sq != null && sq.Size > DiscImage.Fat32MaxFile && sq.Extents.Count > 1,
                     $"iso: nix-store.squashfs found, bigger than a FAT32 file can be, in {sq?.Extents.Count} pieces ({sq?.Size} bytes)");
-                foreach (string f in new[] { "/sona-wininst/bzImage", "/sona-wininst/initrd", "/sona-wininst/systemd-bootx64.efi" })
+                image = DiscImage.Check(iso);
+                foreach (string f in new[] { "/sona-wininst/bzImage", "/sona-wininst/initrd" }.Concat(image.EspFiles.Select(x => x.Key)))
                 {
                     byte[] mine = iso.ReadAll(f);
                     string tmp = Path.Combine(Path.GetTempPath(), "sona-iso-test-" + Guid.NewGuid().ToString("N"));
@@ -284,7 +384,7 @@ namespace Sona.Installer.Tests
                     if (File.Exists(tmp)) { File.SetAttributes(tmp, FileAttributes.Normal); File.Delete(tmp); }
                     Ok(sum != null && sum.StartsWith(Answers.Sha256Hex(mine)), $"iso: {f} read the same as xorriso reads it");
                 }
-                image = DiscImage.Check(iso);
+                Console.WriteLine($"     this disc: signed {image.Signed}, installs without the internet {image.Offline}, on the EFI partition: " + string.Join(", ", image.EspFiles.Select(x => x.Value)));
                 Ok(image.PartCount >= 2 && image.Bytes <= DiskPlan.BytesFor(image.Bytes) - 512 * DiskPlan.MiB, $"iso: the store goes in {image.PartCount} parts, and fits SONAWIN");
             }
             // The whole copy, as onto SONAWIN: every part below FAT32's

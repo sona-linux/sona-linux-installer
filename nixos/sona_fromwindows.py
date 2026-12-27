@@ -29,7 +29,7 @@
 #      What the disc has comes from SONAWIN, the rest from the internet, so
 #      the network is set up first: a cable, or the Wi-Fi network carried
 #      over from Windows. Without the internet it stops before anything is
-#      changed.
+#      changed. Not so on the full disc (--offline), which has everything.
 #   5. Tidying up: the Wi-Fi network from Windows is set up for Sona, the
 #      temporary startup entry and boot loader go, and the answers (which
 #      may hold a Wi-Fi password) are overwritten. SONAWIN itself is still
@@ -59,6 +59,11 @@ FORMAT = 1
 # The boot loader the Windows program put on the EFI partition, and the
 # name of its startup entry.
 LOADER_DIR = "EFI/sona-installer"
+# On the Secure Boot disc that boot loader is Ubuntu's signed shim and GRUB.
+# This leads GRUB to the menu in LOADER_DIR, until the Sona that is being
+# installed writes a file of its own there (secure-boot/install-loader.py in
+# Sona).
+GRUB_WAY = "boot/grub/x86_64-efi/grub.cfg"
 ENTRY_LABEL = "Sona installer"
 
 ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -324,7 +329,7 @@ def check_answers(a):
     return a
 
 
-def describe(a, size_text=""):
+def describe(a, size_text="", offline=False):
     lines = []
     disk = a.get("disk") or {}
     name = disk.get("description") or "the disk Windows is on"
@@ -340,8 +345,11 @@ def describe(a, size_text=""):
                  "chose in Windows.")
     if a.get("timezone"):
         lines.append(f"Time zone: {a['timezone'].replace('_', ' ')}.")
-    lines.append("Sona is installed from this partition. What is newer by now comes from "
-                 "the internet, so the computer must be online.")
+    if offline:
+        lines.append("Sona is installed from this partition, and needs no internet for it.")
+    else:
+        lines.append("Sona is installed from this partition. What is newer by now comes from "
+                     "the internet, so the computer must be online.")
     return lines
 
 
@@ -705,6 +713,11 @@ def write_config(a, mnt, boot):
     write_file(os.path.join(nixdir, "configuration.nix"), config_text(a, boot, hardware_lines()))
     flake = open(os.path.join(opts.install_files, "flake.nix")).read()
     write_file(os.path.join(nixdir, "flake.nix"), flake.replace("@@username@@", a["username"]))
+    # Which of Sona's programs a new computer gets, as the disc's own installer
+    # has it. (Discs from before December 27, 2026 don't say.)
+    programs = os.path.join(opts.install_files, "sona-programs.json")
+    if os.path.exists(programs):
+        write_file(os.path.join(nixdir, "sona-programs.json"), open(programs).read())
     lock = os.path.join(opts.install_files, "flake.lock")
     if os.path.exists(lock):
         write_file(os.path.join(nixdir, "flake.lock"), offline_lock(open(lock).read()))
@@ -806,8 +819,9 @@ def install_command(mnt, is_online):
 
 
 def install(mnt):
-    say("Installing Sona. This takes from ten minutes to half an hour, longer on a slow "
-        "connection. How far it is will be said as it goes.")
+    say("Installing Sona. This takes from ten minutes to half an hour"
+        + ("" if opts.offline else ", longer on a slow connection")
+        + ". How far it is will be said as it goes.")
     cmd = install_command(mnt, online())
     total = closure_bytes()
     base = used_bytes(mnt)
@@ -1019,6 +1033,28 @@ def prepare_replace(a, dev, win):
     return rootp
 
 
+def put_loader(esp):
+    """The installer's boot loader, as the Windows program put it there: one
+    file, or on the Secure Boot disc a folder with all of them."""
+    if os.path.isdir(opts.loader):
+        for folder, _, names in os.walk(opts.loader):
+            to = os.path.join(esp, os.path.relpath(folder, opts.loader))
+            for name in names:
+                run(["mkdir", "-p", to])
+                run(["cp", "--no-preserve=mode", os.path.join(folder, name), to])
+    else:
+        run(["mkdir", "-p", f"{esp}/{LOADER_DIR}"])
+        run(["cp", "--no-preserve=mode", opts.loader, f"{esp}/{LOADER_DIR}/BOOTX64.EFI"])
+
+
+def way_to_installer(esp):
+    """After a failure on the Secure Boot disc: GRUB finds the installer's menu
+    again, and not that of a Sona that didn't get installed."""
+    if os.path.isdir(opts.loader) and os.path.isdir(f"{esp}/{LOADER_DIR}"):
+        run(["mkdir", "-p", os.path.dirname(f"{esp}/{GRUB_WAY}")], check=False)
+        run(["cp", "--no-preserve=mode", f"{opts.loader}/{GRUB_WAY}", f"{esp}/{GRUB_WAY}"], check=False)
+
+
 def keep_a_way_back(a, dev, espp):
     """Windows' EFI partition, and the installer's boot loader on it, are
     gone. Until Sona is installed, the new EFI partition gets the same boot
@@ -1026,8 +1062,7 @@ def keep_a_way_back(a, dev, espp):
     this again."""
     if not os.path.exists(opts.loader):
         return
-    run(["mkdir", "-p", "/mnt/boot/" + LOADER_DIR])
-    run(["cp", opts.loader, f"/mnt/boot/{LOADER_DIR}/BOOTX64.EFI"])
+    put_loader("/mnt/boot")
     for number in our_entries(a):
         remove_entry(number)
     m = re.search(r"(\d+)$", espp)
@@ -1048,6 +1083,7 @@ def give_up(why, lines):
 
 def failed(a, dev, why):
     lines = last_lines()        # the reason, before the tools below write more
+    way_to_installer("/mnt/efi" if a["mode"] == "alongside" else "/mnt/boot")
     run(["umount", "-R", "/mnt"], check=False)
     if a["mode"] == "alongside":
         try:
@@ -1113,6 +1149,8 @@ def main():
     p.add_argument("--install-files", default="/run/current-system/sw/share/sona-install")
     p.add_argument("--loader", default="")
     p.add_argument("--hardware", default="")
+    p.add_argument("--offline", action="store_true",
+                   help="the disc has all of Sona, so nobody is asked for the internet")
     p.add_argument("--config-only", metavar="ANSWERS",
                    help="print the configuration.nix for these answers, and stop (tests)")
     opts = p.parse_args()
@@ -1140,11 +1178,12 @@ def main():
     if a["mode"] == "alongside":
         r = a["free_region"]
         size_text = f"{(int(r['end_bytes']) - int(r['start_bytes'])) // 1000 ** 3} gigabyte"
-    for line in describe(a, size_text):
+    for line in describe(a, size_text, opts.offline):
         say(line)
-    if not connect(a):
-        stop_unchanged("Sona can't be installed without the internet.")
-    say("The internet is reachable.")
+    if not opts.offline:
+        if not connect(a):
+            stop_unchanged("Sona can't be installed without the internet.")
+        say("The internet is reachable.")
     if not countdown(a["cancel_seconds"] if heard else max(60, a["cancel_seconds"])):
         stop_unchanged("Stopped, as you asked.")
 

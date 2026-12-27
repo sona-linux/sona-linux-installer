@@ -42,12 +42,13 @@ namespace Sona.Installer
         public BitLockerState BitLocker = BitLockerState.Unknown;
         public int BitLockerPercent;
         public bool SecureBoot;
+        public KeyTrust TrustsLinux = KeyTrust.Unknown;   // with Secure Boot on: may Linux's start files start?
         public bool FastStartup;
         public bool HasBattery, OnBattery;
         public int BatteryPercent = -1;
         public long MemoryBytes;
         public long CFreeBytes = -1;             // free on drive C, for the download
-        public bool ImageDownloaded;            // a whole download is there from before
+        public HashSet<ImageKind> Downloaded = new HashSet<ImageKind>();   // whole downloads that are there from before
         public bool Online;
         public string WifiSsid = "";
         public string TimeZoneId = "", Keyboard = "", Culture = "";
@@ -64,8 +65,8 @@ namespace Sona.Installer
             }
         }
 
-        public long MaxSonaBytes =>
-            C == null || CSizeMin < 0 ? 0 : DiskPlan.MaxSonaBytes(C, CSizeMin, Partitions, DiskSize);
+        public long MaxSonaBytes(SonaImage image) =>
+            C == null || CSizeMin < 0 ? 0 : DiskPlan.MaxSonaBytes(C, CSizeMin, Partitions, DiskSize, image.InstallerBytes, image.Reserve);
     }
 
     public static class SystemCheck
@@ -153,6 +154,7 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
             }
             catch (Exception) { pc.BitLocker = BitLockerState.Unknown; }
             pc.SecureBoot = RegistryDword(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") == 1;
+            if (pc.SecureBoot) pc.TrustsLinux = Firmware.TrustsLinux();
             pc.FastStartup = RegistryDword(@"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == 1
                              && File.Exists(Path.Combine(Path.GetPathRoot(Environment.SystemDirectory), "hiberfil.sys"));
             var power = new SystemPowerStatus();
@@ -170,8 +172,11 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
             catch (Exception) { pc.CFreeBytes = -1; }
             try
             {
-                var have = new FileInfo(Path.Combine(State.Folder, "sona.iso"));
-                pc.ImageDownloaded = have.Exists && have.Length > 1_000_000_000;
+                foreach (var image in SonaImage.All)
+                {
+                    var have = new FileInfo(Path.Combine(State.Folder, image.FileName));
+                    if (have.Exists && have.Length > 1_000_000_000) pc.Downloaded.Add(image.Kind);
+                }
             }
             catch (Exception) { }
             pc.WifiSsid = Wifi.ConnectedSsid();
@@ -210,7 +215,7 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
                         " Sona can still replace Windows, but not go next to it.");
                 else
                 {
-                    long max = pc.MaxSonaBytes / DiskPlan.GB;
+                    long max = pc.MaxSonaBytes(SonaImage.Regular) / DiskPlan.GB;
                     if (max >= DiskPlan.MinSonaGB)
                         Add("space", CheckState.Good, $"There is room for Sona next to Windows: up to {max} GB. Sona needs at least {DiskPlan.MinSonaGB}, and {DiskPlan.SuggestedSonaGB} or more is better.");
                     else
@@ -239,13 +244,16 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
                     break;
             }
 
-            if (pc.SecureBoot)
-                Add("secureboot", CheckState.Blocker, "Secure Boot is on. Sona can't start with Secure Boot on yet. " +
-                    "It has to be switched off in this computer's firmware settings (often called the BIOS or UEFI setup), whose screens do not talk, so a sighted helper is needed. " +
-                    (pc.BitLocker == BitLockerState.On ? "Because BitLocker is on, pause it first (the Pause BitLocker button), or Windows will ask for its recovery key afterwards. " : "") +
-                    "The Firmware settings button restarts this computer straight into those settings. Switch Secure Boot off there, save, start Windows, and run this program again.");
+            if (!pc.SecureBoot)
+                Add("secureboot", CheckState.Good, "Secure Boot is off, so all of Sona's images can start here.");
+            else if (pc.TrustsLinux == KeyTrust.No)
+                Add("secureboot", CheckState.Blocker, "Secure Boot is on, and this computer's firmware trusts only Windows, and not the key of Microsoft's that Linux is signed with. So none of Sona's images can start here as it is set up now. " +
+                    "That can be changed in the computer's firmware settings (often called the BIOS or UEFI setup), whose screens do not talk, so a sighted helper is needed. " +
+                    "Either allow that key there (it is often called Allow Microsoft third-party UEFI CA), or switch Secure Boot off. " + FirmwareHint(pc));
             else
-                Add("secureboot", CheckState.Good, "Secure Boot is off, so Sona can start.");
+                Add("secureboot", CheckState.Warning, "Secure Boot is on. Sona has an image of its own for that, the Secure Boot image, which you can choose on the next page. " +
+                    "It may or may not start on your computer: that depends on the firmware its maker put in. Sona's other images need Secure Boot switched off in the firmware settings, " +
+                    "whose screens do not talk, so a sighted helper is needed for that. " + FirmwareHint(pc));
 
             Add("faststartup", pc.FastStartup ? CheckState.Warning : CheckState.Good, pc.FastStartup
                 ? "Windows' Fast Startup is on. It will be switched off when you install, because Windows would otherwise leave its drive half shut down, and that can damage files."
@@ -266,12 +274,14 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
 
             Add("internet", pc.Online ? CheckState.Good : CheckState.Blocker, pc.Online
                 ? "The internet is reachable."
-                : "The internet can't be reached. Sona's install disc (about 5 GB) is downloaded first, and installing it needs the internet too, for what is newer by then, so connect, then check again.");
-            if (pc.CFreeBytes >= 0 && !pc.ImageDownloaded)
-                Add("download", pc.CFreeBytes >= DiskPlan.ImageReserve + DiskPlan.GB ? CheckState.Good : CheckState.Blocker,
-                    pc.CFreeBytes >= DiskPlan.ImageReserve + DiskPlan.GB
-                    ? $"Drive C has room for the download ({pc.CFreeBytes / DiskPlan.GB} GB free; the disc needs about 5, and is deleted again once it is on its own partition)."
-                    : $"Drive C has only {pc.CFreeBytes / DiskPlan.GB} GB free. Sona's install disc needs about 7 GB free there while it is downloaded. Free some space (or empty the Recycle Bin) and check again.");
+                : "The internet can't be reached. Sona's image is downloaded first, 5 to 11 GB, so connect, then check again.");
+            if (pc.CFreeBytes >= 0 && pc.Downloaded.Count == 0)
+            {
+                bool enough = pc.CFreeBytes >= SonaImage.Regular.FreeNeeded;
+                Add("download", enough ? CheckState.Good : CheckState.Blocker, enough
+                    ? $"Drive C has {pc.CFreeBytes / DiskPlan.GB} GB free for the download. The smaller images need about {SonaImage.Regular.FreeNeeded / DiskPlan.GB} GB, the full one about {SonaImage.Full.FreeNeeded / DiskPlan.GB}. The download is deleted again once it is on its own partition."
+                    : $"Drive C has only {pc.CFreeBytes / DiskPlan.GB} GB free. Even the smaller of Sona's images need about {SonaImage.Regular.FreeNeeded / DiskPlan.GB} GB free there while they are downloaded. Free some space (or empty the Recycle Bin) and check again.");
+            }
 
             if (pc.BusType == "RAID")
                 Add("raid", CheckState.Warning, "Windows' disk is behind a RAID controller (Intel RST, often). Linux may not see the disk in that mode. " +
@@ -281,6 +291,10 @@ $s = Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus
                 Add("leftover", CheckState.Warning, "Sona's installer partition from an earlier run is still on this disk. You can start it again, or remove it.");
             return list;
         }
+
+        static string FirmwareHint(Computer pc) =>
+            "The Firmware settings button restarts this computer straight into those settings." +
+            (pc.BitLocker == BitLockerState.On ? " Because BitLocker is on, pause it first (the Pause BitLocker button), or Windows will ask for its recovery key after a change there." : "");
 
         public static bool Online()
         {

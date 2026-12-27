@@ -29,27 +29,24 @@ namespace Sona.Installer
         public List<Source> Sources = new List<Source>();
     }
 
+    /// <summary>The server has no such image (now). Another one can be chosen.</summary>
+    public sealed class ImageMissingException : InvalidOperationException
+    {
+        public ImageMissingException(SonaImage image)
+            : base(image.Problem(false, KeyTrust.Unknown, -1, false, new OnServer { Found = false })) { }
+    }
+
     /// <summary>
-    /// Finds and downloads Sona's install disc (the live disc, sona.iso,
-    /// about 5 GB), checks its SHA-256, and carries on where it left off
-    /// after an interruption.
+    /// Finds and downloads one of Sona's install discs (SonaImage), checks
+    /// its SHA-256, and carries on where it left off after an interruption.
     ///
-    /// The disc, sona.iso, comes from Sona's own server, sonalinux.com.
-    /// Its checksum (sona.iso.sha256) is read from there over HTTPS only.
-    /// A download that doesn't match the checksum is never used.
+    /// The discs come from Sona's own server, sonalinux.com. The checksum
+    /// (NAME.iso.sha256) is read from there over HTTPS only. A download that
+    /// doesn't match the checksum is never used.
     /// </summary>
     public sealed class Downloader
     {
-        public const string FileName = "sona.iso";
-        public static readonly Source[] Places =
-        {
-            new Source { Name = "sonalinux.com", Url = "https://sonalinux.com/sona.iso" },
-        };
-        /// <summary>Where the checksum is read, in order: (said aloud, address). HTTPS only.</summary>
-        public static readonly string[][] SumPlaces =
-        {
-            new[] { "sonalinux.com", "https://sonalinux.com/sona.iso.sha256" },
-        };
+        const string ServerName = "sonalinux.com";
 
         readonly HttpClient http;
         public Action<string> Log = _ => { };
@@ -68,14 +65,37 @@ namespace Sona.Installer
             return client;
         }
 
+        /// <summary>The text at an address, or null when the server says that there is nothing.</summary>
         async Task<string> GetText(string url, int seconds = 30)
         {
             using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(seconds)))
             using (var reply = await http.GetAsync(url, cts.Token).ConfigureAwait(false))
             {
+                if (reply.StatusCode == HttpStatusCode.NotFound || reply.StatusCode == HttpStatusCode.Gone) return null;
                 reply.EnsureSuccessStatusCode();
                 return await reply.Content.ReadAsStringAsync().ConfigureAwait(false);
             }
+        }
+
+        static bool NoAnswer(Exception e) => e is HttpRequestException || e is OperationCanceledException;
+
+        /// <summary>Whether the server has this image, and how big it is. It never throws for a server that doesn't answer.</summary>
+        public async Task<OnServer> Ask(SonaImage image)
+        {
+            var answer = new OnServer();
+            try
+            {
+                answer.Found = await GetText(image.SumUrl, 15).ConfigureAwait(false) != null;
+                if (answer.Found == false) return answer;
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                using (var reply = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, image.Url), cts.Token).ConfigureAwait(false))
+                {
+                    if (reply.StatusCode == HttpStatusCode.NotFound) answer.Found = false;
+                    else if (reply.IsSuccessStatusCode) answer.Bytes = reply.Content.Headers.ContentLength ?? -1;
+                }
+            }
+            catch (Exception e) when (NoAnswer(e)) { Log($"{ServerName} did not say whether it has {image.FileName}: {e.Message}"); }
+            return answer;
         }
 
         /// <summary>The first 64 hexadecimal digits of a .sha256 file, or null if it isn't one (a web page, say).</summary>
@@ -86,32 +106,27 @@ namespace Sona.Installer
             return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
         }
 
-        /// <summary>Works out what to download. Throws with a sentence when nothing can be trusted.</summary>
-        public async Task<Release> FindRelease()
+        /// <summary>
+        /// Works out what to download. Throws with a sentence when nothing can
+        /// be trusted, and an ImageMissingException when the server doesn't
+        /// have this image.
+        /// </summary>
+        public async Task<Release> FindRelease(SonaImage image)
         {
-            var release = new Release { FileName = FileName };
-            foreach (var place in SumPlaces)
+            string text;
+            try { text = await GetText(image.SumUrl).ConfigureAwait(false); }
+            catch (Exception e) when (NoAnswer(e))
             {
-                try
-                {
-                    string sum = ParseSum(await GetText(place[1]).ConfigureAwait(false));
-                    if (sum != null)
-                    {
-                        release.Sha256 = sum;
-                        release.SumFrom = place[0];
-                        break;
-                    }
-                    Log($"{place[0]} did not give the disc's fingerprint.");
-                }
-                catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException || e is OperationCanceledException)
-                {
-                    Log($"{place[0]} could not be reached: " + e.Message);
-                }
+                Log($"{ServerName} could not be reached: " + e.Message);
+                text = "";
             }
-            if (release.Sha256 == null)
+            if (text == null) throw new ImageMissingException(image);
+            string sum = ParseSum(text);
+            if (sum == null)
                 throw new InvalidOperationException("The fingerprint (SHA-256) of Sona's install disc could not be read from sonalinux.com, " +
                     "so nothing was downloaded. Check that this computer is on the internet, and try again.");
-            release.Sources.AddRange(Places);
+            var release = new Release { FileName = image.FileName, Sha256 = sum, SumFrom = ServerName };
+            release.Sources.Add(new Source { Name = ServerName, Url = image.Url });
             return release;
         }
 

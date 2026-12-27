@@ -19,6 +19,11 @@ namespace Sona.Installer
         const string GlobalVariables = "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}";
         /// <summary>systemd-boot's own variables (LoaderEntryOneShot and the like).</summary>
         const string LoaderVariables = "{4A67B082-0A4C-41CF-B6C7-440B29BB8C4F}";
+        /// <summary>The list of keys that the firmware trusts (db).</summary>
+        const string SecurityDatabase = "{D719B2CB-3D3A-4596-A3BC-DAD00E67656F}";
+        /// <summary>Shim's variables.</summary>
+        const string ShimVariables = "{605DAB50-E046-4300-ABB6-3DD810DD8B23}";
+        const int ErrorInsufficientBuffer = 122;
         const int ErrorEnvVarNotFound = 203;
         const uint FirmwareTypeUefi = 2;
         const uint NonVolatileBootRuntime = 7;
@@ -107,6 +112,37 @@ namespace Sona.Installer
             return found;
         }
 
+        /// <summary>
+        /// Whether the firmware trusts the key of Microsoft's (of 2011) that
+        /// Ubuntu's shim is signed with. Some makers sell computers that
+        /// trust only Windows until a setting is changed.
+        /// </summary>
+        public static KeyTrust TrustsLinux()
+        {
+            try
+            {
+                EnablePrivilege();
+                var keys = Read("db", SecurityDatabase);
+                if (keys == null) return KeyTrust.Unknown;
+                // The certificates are in it as they are, names and all.
+                return Encoding.ASCII.GetString(keys).IndexOf("Microsoft Corporation UEFI CA 2011", StringComparison.Ordinal) >= 0
+                    ? KeyTrust.Yes : KeyTrust.No;
+            }
+            catch (Exception) { return KeyTrust.Unknown; }
+        }
+
+        /// <summary>Shim's list of the generations it still starts (Sbat), or "" when there is none yet.</summary>
+        public static string SbatLevel()
+        {
+            try
+            {
+                EnablePrivilege();
+                var list = TryRead("SbatLevelRT", ShimVariables);
+                return list == null ? "" : Encoding.UTF8.GetString(list);
+            }
+            catch (Exception) { return ""; }
+        }
+
         static string EntryName(int number) => $"Boot{number:X4}";
 
         static IEnumerable<int> EntryNumbers()
@@ -143,9 +179,16 @@ namespace Sona.Installer
         {
             var buffer = new byte[8192];
             uint length = GetFirmwareEnvironmentVariableEx(name, vendor, buffer, (uint)buffer.Length, out _);
+            int error = length == 0 ? Marshal.GetLastWin32Error() : 0;
+            // The lists of keys can be longer.
+            while (length == 0 && error == ErrorInsufficientBuffer && buffer.Length < 1 << 20)
+            {
+                buffer = new byte[buffer.Length * 4];
+                length = GetFirmwareEnvironmentVariableEx(name, vendor, buffer, (uint)buffer.Length, out _);
+                error = length == 0 ? Marshal.GetLastWin32Error() : 0;
+            }
             if (length == 0)
             {
-                int error = Marshal.GetLastWin32Error();
                 if (error == ErrorEnvVarNotFound) return null;
                 throw new Win32Exception(error, $"Could not read the firmware variable {name}.");
             }
