@@ -125,6 +125,19 @@ check("without the internet the smaller discs stop, with nothing changed",
 did = started(True)
 check("the full disc goes on, and nobody is asked for the internet", "CONNECT" not in did and "COUNTDOWN" in did, did)
 
+# Before the disk is changed: what is in use on it is let go of, and only that.
+# The live system's own swap (compressed memory) is needed by the installation.
+did, before = [], dict(vars(sfw))
+sfw.out = lambda cmd, **more: json.dumps({"blockdevices": [{"path": "/dev/x", "type": "disk", "mountpoints": [None], "children": [
+    {"path": "/dev/x1", "type": "part", "mountpoints": ["/media/data"]},
+    {"path": "/dev/x2", "type": "part", "mountpoints": ["[SWAP]"]},
+    {"path": "/dev/x3", "type": "part", "mountpoints": ["/iso"]}]}]})
+sfw.run = lambda cmd, **more: did.append(cmd)
+sfw.unmount_others("/dev/x", "/dev/x3")
+vars(sfw).update(before)
+check("only the disk's own swap is switched off, and SONAWIN stays",
+      did == [["umount", "/media/data"], ["swapoff", "/dev/x2"]], did)
+
 # The way back in after Windows is erased: one file, or all that Ubuntu signed.
 with tempfile.TemporaryDirectory() as d:
     sfw.LOG = os.path.join(d, "log")

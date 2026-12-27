@@ -941,18 +941,21 @@ def load_modules():
 
 def unmount_others(dev, keep):
     """Anything on the disk the live system mounted by itself, except
-    SONAWIN, is unmounted before the disk is changed."""
+    SONAWIN, is unmounted before the disk is changed. Swap space on the disk
+    is let go of too, but never all swap ("swapoff -a"): the live system's own
+    is compressed memory, and a computer with 4 GB can't install without it."""
     listed = json.loads(out(["lsblk", "-J", "-o", "PATH,MOUNTPOINTS,TYPE", dev]) or "{}")
 
     def walk(items):
         for d in items or []:
+            if "[SWAP]" in (d.get("mountpoints") or []):
+                run(["swapoff", d["path"]], check=False)
             if d.get("type") == "part" and os.path.realpath(d["path"]) != keep:
                 for m in d.get("mountpoints") or []:
-                    if m:
+                    if m and m != "[SWAP]":
                         run(["umount", m], check=False)
             walk(d.get("children"))
     walk(listed.get("blockdevices"))
-    run(["swapoff", "-a"], check=False)
 
 
 def prepare_alongside(a, dev, win):
