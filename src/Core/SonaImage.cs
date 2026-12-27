@@ -94,7 +94,7 @@ namespace Sona.Installer
                                "The first update brings what is newer by then. It has NVIDIA's graphics drivers on it too. It can't start with Secure Boot on.";
                     case ImageKind.SecureBoot:
                         return $"The Secure Boot image, about {AboutGB} GB. It is for computers on which Secure Boot is on and stays on. " +
-                               "It may or may not start on your computer: that depends on the firmware its maker put in. If it doesn't start, Windows comes back. " +
+                               "It may or may not start on your computer: that depends on the firmware its maker put in. If you hear nothing for five minutes after the restart, hold the power button to switch the computer off, and switch it on again: Windows starts as before. " +
                                "It needs the internet twice: for the download, and again while Sona installs. " +
                                "With it, NVIDIA's own graphics driver and some Broadcom Wi-Fi cards don't work.";
                     default:
